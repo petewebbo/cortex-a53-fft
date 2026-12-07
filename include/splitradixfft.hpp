@@ -32,6 +32,7 @@
 
 #pragma once
 #include <complex>
+#include <cstring>
 
 namespace splitradixfft {
 /*
@@ -45,9 +46,22 @@ namespace splitradixfft {
  */
 namespace internal {
 
-// removed constexpr, unsupported in clang
 template <typename T>
-static T invSqrt2{T(1.0 / std::sqrt((T)2))};
+constexpr T invSqrt2 = static_cast<T>(0.707106781186547524400844362104849039);
+
+template <typename T>
+inline std::complex<T> cmul(std::complex<T> a, std::complex<T> b) noexcept
+{
+    return {a.real() * b.real() - a.imag() * b.imag(),
+            a.real() * b.imag() + a.imag() * b.real()};
+}
+
+template <typename T>
+inline std::complex<T> cmulConj(std::complex<T> a, std::complex<T> b) noexcept
+{
+    return {a.real() * b.real() + a.imag() * b.imag(),
+            a.imag() * b.real() - a.real() * b.imag()};
+}
 
 template <typename C, bool F>
 inline C rot90(C input)
@@ -58,19 +72,19 @@ inline C rot90(C input)
 template <typename T, typename C, bool F>
 inline C rot45(C input)
 {
-    return F ? (C(input.real() - input.imag(), input.real() + input.imag())) *
-                   invSqrt2<T>
-             : (C(input.real() + input.imag(), -input.real() + input.imag())) *
-                   invSqrt2<T>;
+    return F ? C((input.real() - input.imag()) * invSqrt2<T>,
+                 (input.real() + input.imag()) * invSqrt2<T>)
+             : C((input.real() + input.imag()) * invSqrt2<T>,
+                 (-input.real() + input.imag()) * invSqrt2<T>);
 }
 
 template <typename T, typename C, bool F>
 inline C rot135(C input)
 {
-    return F ? (C(-input.real() - input.imag(), input.real() - input.imag())) *
-                   invSqrt2<T>
-             : (C(-input.real() + input.imag(), -input.real() - input.imag())) *
-                   invSqrt2<T>;
+    return F ? C((-input.real() - input.imag()) * invSqrt2<T>,
+                 (input.real() - input.imag()) * invSqrt2<T>)
+             : C((-input.real() + input.imag()) * invSqrt2<T>,
+                 (-input.real() - input.imag()) * invSqrt2<T>);
 }
 
 template <typename T>
@@ -87,9 +101,11 @@ void populateCfftTwiddles(std::complex<T>* twiddleFactors, std::size_t nfft,
 }
 
 template <typename T, bool F>
-void transformRecursion(const std::complex<T>* in, std::complex<T>* out,
-                        const std::complex<T>* twiddle, std::size_t offset,
-                        std::size_t stride, std::size_t N, std::size_t mask)
+void transformRecursion(const std::complex<T>* __restrict in,
+                        std::complex<T>* __restrict out,
+                        const std::complex<T>* __restrict twiddle,
+                        std::size_t offset, std::size_t stride, std::size_t N,
+                        std::size_t mask)
 {
     using C = std::complex<T>;
     switch (N) {
@@ -109,14 +125,14 @@ void transformRecursion(const std::complex<T>* in, std::complex<T>* out,
         C y1{in[(offset + stride) & mask]};
         C y2{in[(offset + 2 * stride) & mask]};
         C y3{in[(offset + 3 * stride) & mask]};
-        // Calculate: data[i] += y1 + y2 + y3;
-        out[0] = y0 + y1 + y2 + y3;
-        // Calculate: data[i+N/4] = data[i] - j*y1 -y2 + j*y3;
-        out[1] = y0 + rot90<C, F>(y1) - y2 - rot90<C, F>(y3);
-        // Calculate: data[i+N/2] = data[i] - y1 + y2 - y3;
-        out[2] = y0 - y1 + y2 - y3;
-        // Calculate: data[i+3*N/4] = data[i] + j*y1 - y2 - j*y3;
-        out[3] = y0 - rot90<C, F>(y1) - y2 + rot90<C, F>(y3);
+        const C a0 = y0 + y2;
+        const C a1 = y0 - y2;
+        const C b0 = y1 + y3;
+        const C b1 = rot90<C, F>(y1 - y3);
+        out[0] = a0 + b0;
+        out[1] = a1 + b1;
+        out[2] = a0 - b0;
+        out[3] = a1 - b1;
         break;
     }
     case 8: {
@@ -128,54 +144,35 @@ void transformRecursion(const std::complex<T>* in, std::complex<T>* out,
         C y5{in[(offset + 5 * stride) & mask]};
         C y6{in[(offset + 6 * stride) & mask]};
         C y7{in[(offset + 7 * stride) & mask]};
-        // Calculate: data[i] += y1 + y2 + y3;
-        out[0] = y0 + y1 + y2 + y3 + y4 + y5 + y6 + y7;
+        const C s0 = y0 + y4;
+        const C d0 = y0 - y4;
+        const C s1 = y1 + y5;
+        const C d1 = y1 - y5;
+        const C s2 = y2 + y6;
+        const C d2 = y2 - y6;
+        const C s3 = y3 + y7;
+        const C d3 = y3 - y7;
 
-        // data[i+1] = y0 + w*y1 + w^2*y2 + w^3*y3 + w^4*y4 + w^5*y5 + w^6*y6 +
-        // w^7*y7;
-        out[1] = y0 + rot45<T, C, F>(y1) + rot90<C, F>(y2) +
-                 rot135<T, C, F>(y3) - y4 - rot45<T, C, F>(y5) -
-                 rot90<C, F>(y6) - rot135<T, C, F>(y7);
+        const C e0 = s0 + s2;
+        const C e1 = s0 - s2;
+        const C e2 = s1 + s3;
+        const C e3 = rot90<C, F>(s1 - s3);
+        out[0] = e0 + e2;
+        out[4] = e0 - e2;
+        out[2] = e1 + e3;
+        out[6] = e1 - e3;
 
-        // data[i+2] = y0 + w^2*y1 + w^4*y2 + w^6*y3 + y4 + w^2*y5 + w^4*y6 +
-        // w^6*y7;
-        out[2] = y0 + rot90<C, F>(y1) - y2 - rot90<C, F>(y3) + y4 +
-                 rot90<C, F>(y5) - y6 - rot90<C, F>(y7);
-
-        // data[i+3] = y0 + w^3*y1 + w^6*y2 + w^9*y3 + w^12*y4 + w^15*y5 +
-        // w^18*y6
-        // + w^21*y7; data[i+3] = y0 + w^3*y1 + w^6*y2 + w^1*y3 + w^4*y4 +
-        // w^7*y5
-        // + w^2*y6 + w^5*y7;
-        out[3] = y0 + rot135<T, C, F>(y1) - rot90<C, F>(y2) +
-                 rot45<T, C, F>(y3) - y4 - rot135<T, C, F>(y5) +
-                 rot90<C, F>(y6) - rot45<T, C, F>(y7);
-
-        // data[i+4] = y0 + w^4*y1 + w^8*y2 + w^12*y3 + w^16*y4 + w^20*y5 +
-        // w^24*y6 + w^28*y7; data[i+4] = y0 + w^4*y1 + y2 + w^4*y3 + y4 +
-        // w^4*y5
-        // + y6 + w^4*y7;
-        out[4] = y0 - y1 + y2 - y3 + y4 - y5 + y6 - y7;
-
-        // data[i+5] = y0 + w^5*y1 + w^10*y2 + w^15*y3 + w^20*y4 + w^25*y5 +
-        // w^30*y6 + w^35*y7; data[i+5] = y0 + w^5*y1 + w^2*y2 + w^7*y3 + w^4*y4
-        // + w^1*y5 + w^6*y6 + w^3*y7;
-        out[5] = y0 - rot45<T, C, F>(y1) + rot90<C, F>(y2) -
-                 rot135<T, C, F>(y3) - y4 + rot45<T, C, F>(y5) -
-                 rot90<C, F>(y6) + rot135<T, C, F>(y7);
-
-        // data[i+6] = y0 + w^6*y1 + w^12*y2 + w^18*y3 + w^24*y4 + w^30*y5 +
-        // w^36*y6 + w^42*y7; data[i+6] = y0 + w^6*y1 + w^4*y2 + w^2*y3 + y4 +
-        // w^6*y5 + w^4*y6 + w^2*y7;
-        out[6] = y0 - rot90<C, F>(y1) - y2 + rot90<C, F>(y3) + y4 -
-                 rot90<C, F>(y5) - y6 + rot90<C, F>(y7);
-
-        // data[i+7] = y0 + w^7*y1 + w^14*y2 + w^21*y3 + w^28*y4 + w^35*y5 +
-        // w^42*y6 + w^49*y7; data[i+7] = y0 + w^7*y1 + w^6*y2 + w^5*y3 + w^4*y4
-        // + w^3*y5 + w^2*y6 + w^1*y7;
-        out[7] = y0 - rot135<T, C, F>(y1) - rot90<C, F>(y2) -
-                 rot45<T, C, F>(y3) - y4 + rot135<T, C, F>(y5) +
-                 rot90<C, F>(y6) + rot45<T, C, F>(y7);
+        const C t1 = rot45<T, C, F>(d1);
+        const C t2 = rot90<C, F>(d2);
+        const C t3 = rot135<T, C, F>(d3);
+        const C o0 = d0 + t2;
+        const C o1 = d0 - t2;
+        const C o2 = t1 + t3;
+        const C o3 = rot90<C, F>(t1 - t3);
+        out[1] = o0 + o2;
+        out[5] = o0 - o2;
+        out[3] = o1 + o3;
+        out[7] = o1 - o3;
         break;
     }
     default: {
@@ -185,24 +182,38 @@ void transformRecursion(const std::complex<T>* in, std::complex<T>* out,
                                  4 * stride, N / 4, mask);
         transformRecursion<T, F>(in, out + 3 * N / 4, twiddle, offset - stride,
                                  4 * stride, N / 4, mask);
-        C u1, u3, z1, z3;
-        for (std::size_t i = 0; i < N / 4; i++) {
-            u1 = out[i];
-            u3 = out[i + N / 4];
-            z1 = out[i + N / 2] * twiddle[i * stride];
-            z3 = out[i + 3 * N / 4] * std::conj(twiddle[i * stride]);
+        const std::size_t q = N / 4;
+        C* __restrict p0 = out;
+        C* __restrict p1 = out + q;
+        C* __restrict p2 = out + 2 * q;
+        C* __restrict p3 = out + 3 * q;
 
-            // Calculate: data[i*S*2] = u1 + z1 + z3
-            out[i] = u1 + z1 + z3;
+        // i == 0: twiddle[0] == (1, 0)
+        {
+            const C u1 = p0[0];
+            const C u3 = p1[0];
+            const C z1 = p2[0];
+            const C z3 = p3[0];
+            const C tSum = z1 + z3;
+            const C tDiff = rot90<C, F>(z1 - z3);
+            p0[0] = u1 + tSum;
+            p2[0] = u1 - tSum;
+            p1[0] = u3 + tDiff;
+            p3[0] = u3 - tDiff;
+        }
 
-            // Calculate: data[i*S*2 + N/2] = u1 - z1 - z3
-            out[i + N / 2] = u1 - z1 - z3;
-
-            // Calculate: data[i*S*2 + N/4] = u3 -j*(z1 - z3)
-            out[i + N / 4] = u3 + rot90<C, F>(z1 - z3);
-
-            // Calculate: data[i*S*2 + 3*N/4] = u3 + j*(z1 - z3)
-            out[i + 3 * N / 4] = u3 - rot90<C, F>(z1 - z3);
+        for (std::size_t i = 1; i < q; i++) {
+            const C u1 = p0[i];
+            const C u3 = p1[i];
+            const C w = twiddle[i * stride];
+            const C z1 = cmul(p2[i], w);
+            const C z3 = cmulConj(p3[i], w);
+            const C tSum = z1 + z3;
+            const C tDiff = rot90<C, F>(z1 - z3);
+            p0[i] = u1 + tSum;
+            p2[i] = u1 - tSum;
+            p1[i] = u3 + tDiff;
+            p3[i] = u3 - tDiff;
         }
     }
     }
@@ -253,22 +264,14 @@ template <typename T>
 void interleaveSequence(const T* in, std::complex<T>* out,
                         const std::size_t nfft)
 {
-    // Interleave the real input sequence with even samples as the real values
-    // and odd samples as the imaginary values of the complex output array.
-    for (std::size_t idx = 0; idx < nfft / 2; idx++) {
-        out[idx].real(in[idx * 2]);
-        out[idx].imag(in[idx * 2 + 1]);
-    }
+    std::memcpy(out, in, nfft * sizeof(T));
 }
 
 template <typename T>
 void deinterleaveSequence(const std::complex<T>* in, T* out,
                           const std::size_t nfft)
 {
-    for (std::size_t idx = 0; idx < nfft / 2; idx++) {
-        out[2 * idx] = in[idx].real();
-        out[2 * idx + 1] = in[idx].imag();
-    }
+    std::memcpy(out, in, nfft * sizeof(T));
 }
 
 template <typename T>
@@ -280,37 +283,35 @@ void rfftForward(std::complex<T>* in, std::complex<T>* out,
     // imaginary values of the input array) simultaneously.
     cfftForward<T>(in, out, twiddleFactors, nfft / 2);
 
-    // Unscramble the intermediate spectrum into the symmetric half-spectrum
-    // Tmp variables
-    C xEven, xOdd, xEvenInv, xOddInv;
-    C j{0, 1};
-    // Handle the i=0 and Nyquist case seperately
-    out[0] = std::conj(out[0]) + j * std::conj(out[0]);
-    out[nfft / 2].real(out[0].imag());
-    out[nfft / 2].imag(0);
-    out[0].imag(0);
+    const std::size_t halfN = nfft / 2;
+    const std::size_t quarterN = nfft / 4;
+    const C dc = out[0];
+    out[0] = C(dc.real() + dc.imag(), T(0));
+    out[halfN] = C(dc.real() - dc.imag(), T(0));
 
-    for (unsigned int idx = 1; idx < nfft / 4; ++idx) {
-        xEven = T(0.5) * (out[idx] + std::conj(out[nfft / 2 - idx]));
-        xOdd = -T(0.5) * j * (out[idx] - std::conj(out[nfft / 2 - idx]));
-        xEvenInv = T(0.5) * (out[nfft / 2 - idx] + std::conj(out[idx]));
-        xOddInv = -T(0.5) * j * (out[nfft / 2 - idx] - std::conj(out[idx]));
-        // Even / Odd entry lookup of the twiddle factors. This is done to reuse
-        // the twiddle factors for the cfft of size nfft/2.
-        if (idx % 2 == 0) {
-            out[idx] = xEven + xOdd * twiddleFactors[idx / 2];
-            out[nfft / 2 - idx] =
-                xEvenInv + xOddInv * twiddleFactors[nfft / 4 - (idx / 2)];
-        } else {
-            out[idx] = xEven + xOdd * twiddleFactors[nfft / 2 + idx / 2];
-            out[nfft / 2 - idx] =
-                xEvenInv +
-                xOddInv * twiddleFactors[nfft / 2 + nfft / 4 - 1 - (idx / 2)];
-        }
+    auto unscramblePair = [&](std::size_t idx, C w) {
+        const C a = out[idx];
+        const C b = out[halfN - idx];
+        const C xEven(T(0.5) * (a.real() + b.real()),
+                      T(0.5) * (a.imag() - b.imag()));
+        const C xOdd(T(0.5) * (a.imag() + b.imag()),
+                     -T(0.5) * (a.real() - b.real()));
+        const C t = cmul(xOdd, w);
+        out[idx] = xEven + t;
+        out[halfN - idx] = std::conj(xEven - t);
+    };
+
+    std::size_t idx = 1;
+    std::size_t oddTwIdx = halfN;
+    std::size_t evenTwIdx = 1;
+    for (; idx + 1 < quarterN; idx += 2, ++oddTwIdx, ++evenTwIdx) {
+        unscramblePair(idx, twiddleFactors[oddTwIdx]);
+        unscramblePair(idx + 1, twiddleFactors[evenTwIdx]);
     }
-    xEven = T(0.5) * (out[nfft / 4] + std::conj(out[nfft / 4]));
-    xOdd = -T(0.5) * j * (out[nfft / 4] - std::conj(out[nfft / 4]));
-    out[nfft / 4] = xEven + xOdd * twiddleFactors[nfft / 8];
+    if (idx < quarterN) {
+        unscramblePair(idx, twiddleFactors[oddTwIdx]);
+    }
+    out[quarterN] = std::conj(out[quarterN]);
 }
 
 template <typename T>
@@ -324,46 +325,45 @@ void rfftForward(const T* inputRealSequence,
                    twiddleFactors, nfft);
 }
 
-template <typename T>
+template <typename T, bool ScaleByTwo = false>
 void rfftInverse(const std::complex<T>* in, std::complex<T>* scratch,
                  std::complex<T>* out, const std::complex<T>* twiddleFactors,
                  std::size_t nfft)
 {
     // Note that this function will overwrite the input!
     using C = std::complex<T>;
-    // Tmp variables
-    C xEven, xOdd, xEvenInv, xOddInv;
-    C j{0, 1};
+    const std::size_t halfN = nfft / 2;
+    const std::size_t quarterN = nfft / 4;
+    const T scale = ScaleByTwo ? T(1) : T(0.5);
+    const T dc = in[0].real();
+    const T nyq = in[halfN].real();
+    scratch[0] = C(scale * (dc + nyq), scale * (dc - nyq));
 
-    scratch[0].imag(in[nfft / 2].real());
-    // Handle i = 0 seperately because the Nyquist sample is
-    // stored as spectrum[0].imag().
-    xEven.real(T(0.5) * (in[0].real() + scratch[0].imag()));
-    xEven.imag(0);
-    xOdd.real(T(0.5) * (in[0].real() - scratch[0].imag()));
-    xOdd.imag(0);
-    scratch[0] = xEven + j * xOdd;
-    for (std::size_t idx = 1; idx < nfft / 4; ++idx) {
-        xEven = T(0.5) * (in[idx] + std::conj(in[nfft / 2 - idx]));
-        xOdd = T(0.5) * j * (in[idx] - std::conj(in[nfft / 2 - idx]));
-        xEvenInv = T(0.5) * (in[nfft / 2 - idx] + std::conj(in[idx]));
-        xOddInv = T(0.5) * j * (in[nfft / 2 - idx] - std::conj(in[idx]));
-        // Even / Odd entry lookup of the twiddle factors. This is done to reuse
-        // the twiddle factors for the cfft of size nfft/2.
-        if (idx % 2 == 0) {
-            scratch[idx] = xEven + xOdd * twiddleFactors[idx / 2];
-            scratch[nfft / 2 - idx] =
-                xEvenInv + xOddInv * twiddleFactors[nfft / 4 - (idx / 2)];
-        } else {
-            scratch[idx] = xEven + xOdd * twiddleFactors[nfft / 2 + idx / 2];
-            scratch[nfft / 2 - idx] =
-                xEvenInv +
-                xOddInv * twiddleFactors[nfft / 2 + nfft / 4 - 1 - (idx / 2)];
-        }
+    auto packPair = [&](std::size_t idx, C w) {
+        const C a = in[idx];
+        const C b = in[halfN - idx];
+        const C xEven(scale * (a.real() + b.real()),
+                      scale * (a.imag() - b.imag()));
+        const C xOdd(-scale * (a.imag() + b.imag()),
+                     scale * (a.real() - b.real()));
+        const C t = cmul(xOdd, w);
+        scratch[idx] = xEven + t;
+        scratch[halfN - idx] = std::conj(xEven - t);
+    };
+
+    std::size_t idx = 1;
+    std::size_t oddTwIdx = halfN;
+    std::size_t evenTwIdx = 1;
+    for (; idx + 1 < quarterN; idx += 2, ++oddTwIdx, ++evenTwIdx) {
+        packPair(idx, twiddleFactors[oddTwIdx]);
+        packPair(idx + 1, twiddleFactors[evenTwIdx]);
     }
-    xEven = T(0.5) * (in[nfft / 4] + std::conj(in[nfft / 4]));
-    xOdd = T(0.5) * j * (in[nfft / 4] - std::conj(in[nfft / 4]));
-    scratch[nfft / 4] = xEven + xOdd * twiddleFactors[nfft / 8];
+    if (idx < quarterN) {
+        packPair(idx, twiddleFactors[oddTwIdx]);
+    }
+    const C qVal = in[quarterN];
+    scratch[quarterN] = ScaleByTwo ? C(T(2) * qVal.real(), -T(2) * qVal.imag())
+                                   : std::conj(qVal);
 
     // Perform a complex valued FFT of the half-length complex sequence
     cfftInverse(scratch, out, twiddleFactors, nfft / 2);
@@ -377,13 +377,10 @@ void rfftInverse(const std::complex<T>* inputHalfSpectrum,
                  const std::size_t nfft)
 {
     // Note that the inputHalfSpectrum will be overwritten!
-    rfftInverse<T>(inputHalfSpectrum, complexInterleavedScratchInput,
-                   complexInterleavedScratchOutput, twiddleFactors, nfft);
+    rfftInverse<T, true>(inputHalfSpectrum, complexInterleavedScratchInput,
+                         complexInterleavedScratchOutput, twiddleFactors, nfft);
     deinterleaveSequence<T>(complexInterleavedScratchOutput, outputRealSequence,
                             nfft);
-    for (size_t idx = 0; idx < nfft; idx++) {
-        outputRealSequence[idx] *= (T)(2);
-    }
 }
 } // namespace internal
 
